@@ -78,24 +78,33 @@ energy.
   same effect.
 
 ## Power roof vs SM clock (`liminal_energy/energaizer_clock_roof.py`, `figs/fig_clock_roof.png`)
-Power roof at the 250 W cap, φ_P(I) = (P_cap − P_idle(f)) / (e_b/I + e_f), per clock, with
-coefficients **only from runs below the cap** (corrected 2026-11-20; the first version used the
-default governor's capped GEMMs as the full-clock compute roof and e_f, which was circular and
-biased e_f low to 0.72 pJ/FLOP).
-- 510/705/900 MHz are uncapped: e_f = 0.83–0.84 pJ/FLOP (flat), GEMM rate linear in clock
-  (0.198 TF/s per MHz). Idle rises from 47 W at 900 MHz to 67 W at 1410: voltage climbs above
-  ~1000 MHz, and e_b rises 102 → 143 pJ/B from 900 to 1308 MHz.
-- Even streaming cannot hold a 1410 lock under the cap (ran at 1308 MHz, 240 W), so the
-  full-clock row is at 1308 MHz. No uncapped GEMM exists above 900 MHz, so its e_f is a band,
-  0.83–1.17 pJ/FLOP (flat value, up to scaled by e_b's rise), and its compute roof 259 TF/s is
-  the linear clock scaling.
-- **At full clock the cap binds from intensity ~10 upward**, including large GEMMs: the power
-  roof is 0.90× the unconstrained roof at I = 30, 0.58–0.67× at 100, 0.45–0.56× at 300–1000.
-  Decode-like intensity (1–10) stays bandwidth-bound, at the edge at 10.
-- **Dropping the clock recovers part of it.** The best roof over clocks (an ideal governor)
-  loses 9% at I = 30, 14% at 100, 33% at 300, ~24% at 1000 against the full-clock roofline;
-  900 MHz is best for I = 30–300. The default governor's GEMMs (capped at 1035 MHz) reach
-  198 TF/s, above the full-clock power band (146–196 TF/s) at their I ≈ 680.
+Revised 2026-12-01. One power model in EnergAIzer's own form (α·C·V²·f per module), with their
+supply-voltage table V(f), fitted once across all clocks, each kernel at its **achieved** clock:
+`P − P_idle(f) = P_0·v²·f + e_b·BW + e_f·v²·FLOP/s`, v = V(f)/V(900 MHz).
+Data: every large kernel in their tables (GEMMs ≥256 MB, streams ≥256 MB), at the locked 510/705/900
+MHz clocks and in the capped default-governor / 1410-lock runs (850–1400 MHz achieved). A capped
+kernel's power is a valid reading at its achieved clock; the first version's bias came from mixing
+coefficients across clocks, not from the cap.
+- **Voltage explains the clock behaviour.** V is flat at 694 mV up to 900 MHz (hence flat e_b, e_f
+  there), then rises to 813 mV at 1305 and 894 mV at 1410. v² at 1305 is 1.37×, matching the 1.40×
+  rise in the old per-clock e_b. Fit: P_0 = 54 W/GHz at V(900) (49 W at 900 MHz, **127 W at 1410**),
+  e_b = 69 pJ/B (the fit gives it no voltage dependence), e_f = 0.58·v² pJ/FLOP.
+- **Validation.** Leave one clock group out: 5–10.5% power error (7.0% mean; 9.6% without P_0).
+  **Out of sample:** fitted on the uncapped 510–900 MHz runs only, the model predicts the clock the
+  governor settles at under 250 W for 582 capped kernels: GEMMs 1215 vs 1172 MHz measured (mean
+  |error| 52 MHz), streams 1305 vs 1312 MHz (34 MHz). Variants with an extra constant busy term fit
+  the locked data slightly better but predict the capped clocks worse, so the simplest form is used.
+- **Where power binds** (power roof / roofline; robust across the three model variants):
+  - 1410 MHz: everywhere, even streaming (0.6×). Idle 67 W + P_0 127 W leave **56 W** for bytes and
+    FLOPs, which is why nothing holds a 1410 MHz lock under this cap.
+  - 1305 MHz: streams fit (1.1×); from I ≈ 10 up power binds, 0.4× at the ridge and beyond.
+  - 1110 MHz: ridge 0.7×, big GEMMs 0.85–0.9×. 900 MHz: ridge 0.86–0.97×, big GEMMs fit.
+- **The ideal governor** (best clock at each I) loses 1% at I ≤ 10, 3% at 30, 8% at 100, 36% at 300
+  and 31% at 1000 against the 1410 MHz roofline. 900 MHz is best at I ≈ 100–300; 1305 MHz for
+  decode-like I. The measured default-governor GEMMs sit on this envelope (left panel).
+- **What's certain and what isn't.** The total power and the capped clocks are validated. The split
+  of the total between P_0 and the per-byte/per-FLOP terms is a fit (the predictors are correlated);
+  the capped-clock test checks totals, not the split.
 - **The GEMM inputs are low-activity constants, so e_f is a floor.** CUDA_Bench
   (`include/CUDA_Bench/gemm/gemm_cublas_launch_fp.cuh`) fills A and B with ±1.0 by column
   parity and C with 0; with A alternating along k, every output is 0 for even K, and ±1.0 has

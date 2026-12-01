@@ -30,11 +30,14 @@ partly in the 40 MB L2 and their nominal intensity is wrong).
    ~1040 MHz near the ridge. Their ridge bin reads **0.56** even against the roofline at their own
    achieved clock (n = 14). One possible cause is the clock oscillating within a kernel, which a
    per-kernel average clock hides. **Open.**
-4. **Hypothesis: the shared busy power, not per-byte or per-FLOP energy, is what eats the budget at
-   full clock.** P_0 rises with clock and voltage (45 → 72 W from 510 to 900 MHz), and idle power climbs
-   from 47 to 67 W between 900 and 1410 MHz. Extrapolated to ~1300 MHz, P_0 plus idle may leave well
-   under 100 W for the per-byte and per-FLOP terms. That would explain why even pure streaming can't
-   hold a 1410 MHz lock under the cap. Untested; step 1 below.
+4. **The shared busy power is what eats the budget at full clock** (`fig_clock_roof`, revised
+   2026-12-01). One model in EnergAIzer's α·C·V²·f form, with their V(f) table, fitted on every large
+   kernel at its achieved clock: P_0 = 54 W/GHz at V(900), so 49 W at 900 MHz and **127 W at 1410 MHz**.
+   With idle at 67 W, that leaves **56 W** for bytes and FLOPs at 1410 MHz, so nothing, not even
+   streaming, holds 1410 MHz under 250 W. **Validated out of sample:** fitted only on the uncapped
+   510–900 MHz runs, the model predicts the clock the governor picks for 582 capped kernels to within
+   34 MHz (streams) and 52 MHz (GEMMs) mean error. Held-out power error by clock group is 5–10%.
+   **Not validated:** how the total splits between P_0 and the per-byte/per-FLOP terms. Step 1 tests it.
 
 **Caveats.**
 - Their GEMM inputs are ±1 constants (`LIT_ENERGAIZER.md`), so e_f is a low-activity floor.
@@ -115,8 +118,8 @@ All of these run on our own cards without changing clocks or power limits.
 1. **Pin P_0 on our hardware with an occupancy sweep.** Vary the number of active SMs at fixed
    per-SM work for a streaming kernel and a GEMM, on the A100 and B200, logging power, clock and
    temperature at 10 ms. This separates busy power from per-byte and per-FLOP energy, gives P_0 at the
-   default (full) clock, and tests §1.4: does P_0 plus idle consume most of the A100's budget at full
-   clock?
+   default (full) clock, and tests the split behind §1.4: the EnergAIzer fit says P_0 is 127 W of the
+   A100-PCIe's 250 W at 1410 MHz, but only the total is validated.
 2. **Measure GEMM data dependence.** Run the same shapes with random, ±1 and zero inputs. This bounds
    how far e_f moves with activity and how much the EnergAIzer-based roof understates power.
 3. **Sweep GEMMs across the ridge on our cards,** with power, clock and temperature at 10 ms. Reproduce
