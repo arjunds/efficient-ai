@@ -1,0 +1,92 @@
+==== powerchar Tue Dec  1 14:16:18 PST 2026 host=powerchar-a100-vl9cl tag=A100 ====
+name, pci.bus_id, power.limit [W], enforced.power.limit [W], clocks.current.sm [MHz], clocks.max.sm [MHz], temperature.gpu
+NVIDIA A100 80GB PCIe, 00000000:81:00.0, 300.00 W, 300.00 W, 210 MHz, 1410 MHz, 34
+[powerchar] {'gpu': 'NVIDIA A100 80GB PCIe', 'sm_count': 108, 'power_limit_w': 300.0, 'host': 'powerchar-a100-vl9cl', 'started': '2026-12-01 14:16:19', 'l2_bytes': 41943040, 'dram_ws': 671088640, 'uuid': 'GPU-b30129ef-c7c8-bf57-a1c5-0b80aed5dd72', 'pci_bus_id': '00000000:81:00.0'}
+[powerchar] spin:14                           0 GB/s     0.2 TF/s
+[powerchar] spin:27                           0 GB/s     0.4 TF/s
+[powerchar] spin:54                           0 GB/s     0.7 TF/s
+[powerchar] spin:108                          0 GB/s     1.4 TF/s
+[powerchar] spin:216                          0 GB/s     2.9 TF/s
+[powerchar] spin:432                          0 GB/s     5.7 TF/s
+[powerchar] fma:14                            0 GB/s     2.5 TF/s
+[powerchar] mma:14                            0 GB/s    33.4 TF/s
+[powerchar] fma:27                            0 GB/s     4.8 TF/s
+[powerchar] mma:27                            0 GB/s    64.4 TF/s
+[powerchar] fma:54                            0 GB/s     9.7 TF/s
+[powerchar] mma:54                            0 GB/s   128.3 TF/s
+[powerchar] fma:108                           0 GB/s    19.3 TF/s
+[powerchar] mma:108                           0 GB/s   230.4 TF/s
+[powerchar] stream:14                       217 GB/s     0.0 TF/s
+[powerchar] stream:27                       408 GB/s     0.0 TF/s
+[powerchar] stream:54                       780 GB/s     0.0 TF/s
+[powerchar] stream:108                     1358 GB/s     0.0 TF/s
+[powerchar] stream:216                     1714 GB/s     0.0 TF/s
+[powerchar] stream:864                     1837 GB/s     0.0 TF/s
+[powerchar] gemm_randn:8192                  80 GB/s   219.2 TF/s
+[powerchar] gemm_sign:8192                   93 GB/s   252.6 TF/s
+[powerchar] gemm_energaizer:8192             93 GB/s   253.1 TF/s
+[powerchar] gemm_half_zero:8192              86 GB/s   233.7 TF/s
+[powerchar] gemm_zeros:8192                  93 GB/s   252.7 TF/s
+[powerchar] mma_zero:108                      0 GB/s   246.2 TF/s
+[powerchar] mma:108                           0 GB/s   230.0 TF/s
+[powerchar] gemm_sq:128x683                1281 GB/s    54.7 TF/s
+[powerchar] gemm_sq:256x171                1040 GB/s    88.7 TF/s
+[powerchar] gemm_sq:512x43                  817 GB/s   139.4 TF/s
+[powerchar] gemm_sq:768x19                  542 GB/s   138.8 TF/s
+[powerchar] gemm_sq:1024x11                 500 GB/s   170.6 TF/s
+[powerchar] gemm_sq:2048x3                  273 GB/s   186.3 TF/s
+[powerchar] gemm_sq:4096x1                  150 GB/s   204.7 TF/s
+[powerchar] gemm_sq:8192x1                   80 GB/s   218.2 TF/s
+[powerchar] gemm_skinny:1                  1547 GB/s     1.5 TF/s
+[powerchar] gemm_skinny:4                  1545 GB/s     6.2 TF/s
+[powerchar] gemm_skinny:16                 1538 GB/s    24.5 TF/s
+[powerchar] gemm_skinny:32                 1549 GB/s    49.2 TF/s
+[powerchar] gemm_skinny:64                 1507 GB/s    95.0 TF/s
+[powerchar] gemm_skinny:128                1116 GB/s   138.5 TF/s
+[powerchar] gemm_skinny:256                 696 GB/s   167.7 TF/s
+[powerchar] wrote 94203 samples, 43 levels to microbench/powerchar_A100
+level                         GB/s    TF/s  P_load  P_stat   P_dyn    T   clk    ±  cap%
+baseline                                              99.5           39  1410
+spin:14                          0     0.2   101.8   100.4     1.4   41  1410    0     0
+spin:27                          0     0.4   103.4   100.7     2.7   41  1410    0     0
+spin:54                          0     0.7   106.4   101.0     5.4   42  1410    0     0
+spin:108                         0     1.4   111.7   101.5    10.3   43  1410    0     0
+spin:216                         0     2.9   122.1   101.9    20.3   44  1410    0     0
+spin:432                         0     5.7   143.5   103.0    40.5   46  1410    0     0
+fma:14                           0     2.5   113.1   102.7    10.4   45  1410    0     0
+mma:14                           0    33.4   142.2   104.0    38.3   48  1410    0     0
+fma:27                           0     4.8   123.8   103.9    19.8   46  1410    0     0
+mma:27                           0    64.4   179.5   105.1    74.4   50  1410    0     0
+fma:54                           0     9.7   144.6   105.3    39.3   49  1410    0     0
+mma:54                           0   128.3   260.8   107.3   153.5   56  1410    0     0
+fma:108                          0    19.3   185.6   108.0    77.5   53  1410    0     0
+mma:108                          0   230.4   297.3   113.0   184.4   60  1260    2   100
+stream:14                      217     0.0   145.0   108.2    36.8   53  1410    0     0
+stream:27                      408     0.0   167.1   107.7    59.4   51  1410    0     0
+stream:54                      780     0.0   214.8   108.6   106.2   53  1410    0     0
+stream:108                    1358     0.0   290.9   111.7   179.1   57  1410    0     0
+stream:216                    1714     0.0   298.7   115.6   183.1   59  1320    5   100
+stream:864                    1837     0.0   300.0   116.6   183.4   60  1275   11   100
+gemm_randn:8192                 80   219.2   299.7   117.5   182.2   64  1050    0   100
+gemm_sign:8192                  93   252.6   259.6   116.9   142.6   63  1215   58   100
+gemm_energaizer:8192            93   253.1   221.0   115.2   105.9   60  1215  134   100
+gemm_half_zero:8192             86   233.7   298.7   117.1   181.6   63  1110    8   100
+gemm_zeros:8192                 93   252.7   202.2   113.8    88.4   59  1200  167    90
+mma_zero:108                     0   246.2   165.9   111.9    53.9   56  1350    0   100
+mma:108                          0   230.0   299.8   114.9   184.9   62  1260    4   100
+gemm_sq:128x683               1281    54.7   300.3   116.9   183.4   61  1245    7   100
+gemm_sq:256x171               1040    88.7   300.1   118.0   182.1   63  1155    7   100
+gemm_sq:512x43                 817   139.4   299.8   118.9   180.9   64  1035    4   100
+gemm_sq:768x19                 542   138.8   299.7   118.8   180.9   64  1050    7   100
+gemm_sq:1024x11                500   170.6   299.2   119.2   180.0   65  1050    0   100
+gemm_sq:2048x3                 273   186.3   296.6   118.8   177.7   65  1080    8   100
+gemm_sq:4096x1                 150   204.7   301.0   118.9   182.2   65  1065    7   100
+gemm_sq:8192x1                  80   218.2   299.7   119.0   180.6   65  1035    7   100
+gemm_skinny:1                 1547     1.5   299.9   119.1   180.9   64  1245    9   100
+gemm_skinny:4                 1545     6.2   299.3   119.3   180.0   64  1230    6   100
+gemm_skinny:16                1538    24.5   296.9   119.4   177.4   64  1185    7   100
+gemm_skinny:32                1549    49.2   298.8   119.4   179.4   64  1140   14   100
+gemm_skinny:64                1507    95.0   297.9   118.5   179.4   64  1050    8   100
+gemm_skinny:128               1116   138.5   299.5   118.9   180.6   64  1065    7   100
+gemm_skinny:256                696   167.7   298.0   117.5   180.5   65  1050    6   100
+==== done Tue Dec  1 14:32:05 PST 2026 ====

@@ -30,14 +30,12 @@ partly in the 40 MB L2 and their nominal intensity is wrong).
    ~1040 MHz near the ridge. Their ridge bin reads **0.56** even against the roofline at their own
    achieved clock (n = 14). One possible cause is the clock oscillating within a kernel, which a
    per-kernel average clock hides. **Open.**
-4. **The shared busy power is what eats the budget at full clock** (`fig_clock_roof`, revised
-   2026-12-01). One model in EnergAIzer's α·C·V²·f form, with their V(f) table, fitted on every large
-   kernel at its achieved clock: P_0 = 54 W/GHz at V(900), so 49 W at 900 MHz and **127 W at 1410 MHz**.
-   With idle at 67 W, that leaves **56 W** for bytes and FLOPs at 1410 MHz, so nothing, not even
-   streaming, holds 1410 MHz under 250 W. **Validated out of sample:** fitted only on the uncapped
-   510–900 MHz runs, the model predicts the clock the governor picks for 582 capped kernels to within
-   34 MHz (streams) and 52 MHz (GEMMs) mean error. Held-out power error by clock group is 5–10%.
-   **Not validated:** how the total splits between P_0 and the per-byte/per-FLOP terms. Step 1 tests it.
+4. **Superseded by step 1 (§7): there is no large fixed busy power.** The EnergAIzer fit assigns
+   P_0 = 127 W at 1410 MHz, but on our A100 keeping all 108 SMs busy with near-zero work costs ~10 W,
+   and FMA and tensor-core power are proportional to work with ~0 intercept. For compute-bound kernels
+   FLOP/s scales with clock, so a V²·f constant and V²·FLOP/s can't be told apart in their data; the
+   fit's "P_0" is work-proportional energy that the BW/FLOP features miss. What the fit validates (the
+   total, and the capped clocks to 34–52 MHz) still holds; the split does not.
 
 **Caveats.**
 - Their GEMM inputs are ±1 constants (`LIT_ENERGAIZER.md`), so e_f is a low-activity floor.
@@ -132,3 +130,48 @@ All of these run on our own cards without changing clocks or power limits.
 
 Not planned: locked-clock experiments on the shared cluster (not allowed), and frequency-control
 policies (crowded; see §4).
+
+## 7. Results of steps 1–4 (2026-12-01)
+Runs: `microbench/powerchar_A100/` (A100 80GB PCIe, 300 W, PCI 81:00.0) and
+`microbench/powerchar_A6000/` (RTX A6000, 300 W, PCI 61:00.0), `microbench/power_char.py`; figure
+`talk_figs/fig_powerchar.png`; A5000 smoke `microbench/powerchar_A5000_smoke/`. Every level is read
+against its own 1 s pause, so dynamic = loaded − static at that temperature.
+
+**Step 1: no fixed busy cost; power is proportional to work.** Uncapped levels at full clock:
+
+| | A100 (1410 MHz) | A6000 |
+|---|---|---|
+| one-warp FMA chain, per program | 0.093 W, intercept +0.2 W | 0.199 W, −0.1 W |
+| saturated FP32 FMA, per SM | 0.71 W, +0.6 W | 2.09 W, +0.3 W |
+| tensor cores on chip (random fp16) | 1.22 pJ/FLOP, −3 W | 2.17 pJ/FLOP, −2 W |
+| DRAM stream | 123 pJ/B, **+9.6 W** | 185 pJ/B, **+32 W** |
+
+The only intercept is the memory system switching on (HBM ~10 W, GDDR6 ~32 W, cf. LIMINAL-E's A6000
+P_0 of 80 W). §1.4's busy-power hypothesis is rejected; §1.2's sub-additivity near the ridge is then
+shared *work* (L2, SMEM, issue) counted in both e_b and e_f, not a shared idle-busy cost.
+
+**Step 2: input data sets tensor-core energy.** Dynamic pJ/FLOP, fp16 GEMM 8192³ (A100 / A6000):
+random normal 0.83 / 1.37; half zeros 0.78 / (1.56, pause outlier); random ±1 0.56 / 0.92;
+**EnergAIzer's ±1 pattern 0.42 / 0.68**; zeros 0.35 / 0.56. Tensor loop on chip: random 0.80 / 1.13,
+zeros 0.22 / 0.13. So EnergAIzer's database understates real-data e_f by **~2×** (more at equal clock:
+random-normal runs capped at a lower clock and voltage). At a fixed cap (A5000, 100 W) the same inputs
+give 1.70× the throughput of random data, as Meta reports on B200.
+Open: low-activity GEMMs on the A100 sit at ~1200 MHz with the power-cap flag set while drawing 200–260 W
+(clock std 58–167 MHz at 10 ms); something other than average board power limits them.
+
+**Step 3: on the A100 (300 W) every full-occupancy GEMM is power-capped**, including GEMV (M = 1:
+1.55 TB/s at 1245 MHz). From I ≈ 100 the cap holds the clock at 1035–1065 MHz and throughput sits on the
+compute roof at that clock (218 TF/s at I ≈ 2700). Real-data GEMMs show no clock oscillation at 10 ms
+(std ≤ 14 MHz), so oscillation does not explain EnergAIzer's 0.56 capped-ridge bin. The A6000 is the same:
+everything from GEMV to 8192³ is at 300 W.
+
+**Step 4: temperature changes the regime, not the totals** (`liminal_energy/temp_cap.py`, `temp_cap.json`).
+With leakage-consistent coefficients (P_s(T) plus the fixed-k per-byte correction) J/token is unchanged
+(B200 3.6 → 3.5% error) and A100 cap calls barely move (102 → 104 of 123). The misclassified A100 runs are
+knife-edge (predicted 287–300 W vs 300 W) and temperature sorts them: Qwen2-7B c=1 is uncapped at
+47–50 °C and capped at 59–65 °C. Near the cap the demand margin ranks measured time-at-cap better with
+temperature (Spearman 0.34 → 0.47, n = 19); on the A6000 it does not (0.35 → 0.05).
+
+**Next:** B200 run of `power_char.py` (from the B200 session); a controlled cold vs pre-heated serving run
+of one knife-edge config on the A100 to test temperature → cap causally; refit LIMINAL-E's e_g with
+random-data tensor energy and check capped J/token.
