@@ -172,6 +172,83 @@ knife-edge (predicted 287–300 W vs 300 W) and temperature sorts them: Qwen2-7B
 47–50 °C and capped at 59–65 °C. Near the cap the demand margin ranks measured time-at-cap better with
 temperature (Spearman 0.34 → 0.47, n = 19); on the A6000 it does not (0.35 → 0.05).
 
-**Next:** B200 run of `power_char.py` (from the B200 session); a controlled cold vs pre-heated serving run
-of one knife-edge config on the A100 to test temperature → cap causally; refit LIMINAL-E's e_g with
-random-data tensor energy and check capped J/token.
+**Next:** ~~B200 run of `power_char.py` (from the B200 session)~~ — done, **§8**; a controlled cold vs
+pre-heated serving run of one knife-edge config on the A100 to test temperature → cap causally;
+refit LIMINAL-E's e_g with random-data tensor energy and check capped J/token.
+
+## 8. Steps 1–3 on the B200 (2026-12-01)
+Run: `microbench/powerchar_B200/` (B200, 1000 W, 148 SMs, node dgx005 PCI C3:00.0, job 11456790),
+launcher `microbench/b200_powerchar.sbatch` (it runs a `--quick` smoke first and only starts the
+full sweep if that exits 0, since these Triton kernels had never run on an sm_100 part and the queue
+wait is hours; the smoke's output is not kept, the full run supersedes it). Same script
+and protocol as §7, every level read against its own 1 s pause. Fits use only levels that are
+uncapped (NVML throttle flag 0%) **at full clock** — that filter reproduces §7's published A100 and
+A6000 numbers exactly, which is the check that the two sessions are measuring the same thing.
+
+**Step 1: no fixed busy cost here either, and the intercept is not an HBM/GDDR split.**
+
+| uncapped, full clock | A100 (1410 MHz) | A6000 (1800) | B200 (1965) |
+|---|---|---|---|
+| one-warp FMA chain, per program | 0.093 W, +0.2 W | 0.199 W, −0.1 W | **0.107 W, +2.5 W** |
+| saturated FP32 FMA, per SM | 0.71 W, +0.6 W | 2.09 W, +0.3 W | **1.14 W, +0.4 W** |
+| tensor cores on chip (random fp16) | 1.22 pJ/FLOP, −3 W | 2.17 pJ/FLOP, −2 W | **0.68 pJ/FLOP, −36 W** |
+| DRAM stream | 123 pJ/B, +9.6 W | 185 pJ/B, +32 W | **125 pJ/B, +33 W** |
+
+- §1.4's busy-power hypothesis is rejected on a third card and at 3.3× the power budget: the compute
+  intercepts are +0.4 W and +2.5 W on a 1000 W part.
+- **§7's reading of the intercept as "HBM ~10 W, GDDR6 ~32 W" does not survive the B200.** Its HBM3e
+  intercept is **+33 W** — as large as the A6000's GDDR6 and 3.5× the A100's HBM2e. The intercept
+  tracks how much memory system is switching on, not whether it is HBM or GDDR.
+- **Per-byte energy is the same on the B200 as on the A100** (125 vs 123 pJ/B) despite HBM3e and 3.4×
+  the bandwidth. The generational gain is in the tensor cores instead: 0.68 vs 1.22 pJ/FLOP.
+- Caveat: the B200 `mma` fit has only 3 uncapped points and a −36 W intercept, so that pJ/FLOP is a
+  high-utilization slope and should not be extrapolated down to low occupancy.
+
+**Step 2: EnergAIzer's inputs understate tensor energy by 1.85×, and Meta's 1.70× replicates at 1.60×.**
+
+| fp16 GEMM 8192³ | TF/s | dynamic W | pJ/FLOP | clock | capped |
+|---|---|---|---|---|---|
+| random normal | 1316 | 739 | **0.562** | 1170 | yes |
+| half zeros | 1462 | 749 | 0.512 | 1312 | yes |
+| random ±1 | 1866 | 746 | 0.400 | 1755 | yes |
+| **EnergAIzer ±1 pattern** | 2110 | 639 | **0.303** | **1965** | **no** |
+| all zeros | 2110 | 597 | 0.283 | 1965 | no |
+
+- EnergAIzer's pattern understates real-data e_f by **1.85×**, against 1.98× on the A100. The
+  factor of two is a property of their database, not of one card.
+- At the cap, low-activity inputs deliver **1.60× the throughput** of random data. Meta reports 1.70×
+  on a B200; this is that measurement on ours.
+- **The sharpest form of the problem is a regime error, not a magnitude error.** With EnergAIzer's
+  inputs this GEMM runs **uncapped at 1965 MHz**; with real data the same shape is **capped at
+  1170 MHz**, a 1.68× clock difference. A roof calibrated on their database puts the workload on the
+  wrong side of the cap, so the error is not a constant bias that a scale factor can absorb.
+- On-chip tensor loop: random 0.45 pJ/FLOP vs zeros 0.16, a 2.9× spread (A100 3.6×).
+
+**Step 3: 1000 W does not escape the cap, but the boundary is finally visible.**
+
+- **Uncapped:** only the smallest square GEMM (n = 128, I ≈ 43) and the two skinniest (M = 1 and 4).
+  Every other GEMM sits at 980–995 W with the throttle flag at 100%.
+- Under the cap the clock falls monotonically with intensity: **1792 → 1170 MHz** across the square
+  sweep (n = 256…8192), **1867 → 1162 MHz** across the skinny one (M = 16…256).
+- A pure DRAM stream at full bandwidth also caps (7338 GB/s, 999 W, 1605 MHz), and so does the
+  on-chip tensor loop at full occupancy (1492 MHz). The cap binds for memory-bound *and*
+  compute-bound work.
+- **No clock oscillation:** std ≤ 17 MHz at 10 ms on every capped GEMM, matching the A100's ≤ 14 MHz.
+  Oscillation within a kernel still does not explain EnergAIzer's 0.56 capped-ridge bin.
+
+So §7's A100 result generalizes rather than being a small-card artifact: cap-limited operation is the
+normal case for dense GEMMs on every card we have. What is new on the B200 is that it sits *at* the
+boundary, where input activity alone decides whether a kernel is capped — which is precisely the
+regime a low-activity database gets wrong.
+
+**This does not contradict §5's "B200 serving is at the cap only 4.5% of busy time."** Dense
+8192³ GEMMs are not what serving runs. The gap between ~100% of dense GEMMs capped and 4.5% of
+serving busy time capped is itself the measurement: B200 serving is far below its roof, and the
+headroom is real rather than an artifact of how we calibrated the roof.
+
+Figure: `talk_figs/fig_powerchar.png` panels (a) and (b) now carry a B200 series. Panel (c) is still
+A100-only; the B200 ridge sweep deserves the same panel, since its uncapped points (n = 128, M = 1, 4)
+give the clock-vs-intensity curve an anchor the A100 never had.
+
+**Next:** panel (c) for the B200; refit LIMINAL-E's e_g with random-data tensor energy and recheck
+capped J/token; the cold vs pre-heated A100 serving run for step 4's causal test.

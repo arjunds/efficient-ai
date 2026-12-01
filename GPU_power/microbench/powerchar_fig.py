@@ -13,7 +13,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SURF, INK, INK2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e6e5e0"
-GPU = {"A100": dict(col="#2a78d6", mk="o", name="A100 80GB PCIe"), "A6000": dict(col="#eb6834", mk="s", name="RTX A6000")}
+GPU = {"A100": dict(col="#2a78d6", mk="o", name="A100 80GB PCIe"), "A6000": dict(col="#eb6834", mk="s", name="RTX A6000"),
+       "B200": dict(col="#1f9e63", mk="^", name="B200")}
 
 
 def load(t):
