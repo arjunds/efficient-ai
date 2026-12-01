@@ -1,0 +1,131 @@
+# Energy rooflines: what our characterization explains, and what is new (2026-12-01)
+
+Three questions, the evidence we already have for each, and the next steps that follow.
+Figures: `liminal_energy/figs/fig_ridge_gap.png` (new), `liminal_energy/figs/fig_clock_roof.png`,
+`talk_figs/fig_pause.png`. Numbers: `liminal_energy/energaizer_ridge_gap.json`,
+`liminal_energy/energaizer_clock_roof.json`, `THERMAL_IDLE.md` §6–§12.
+
+## 1. Why EnergAIzer's GEMMs fall short of the roofline at the ridge
+
+`liminal_energy/energaizer_ridge_gap.py`, bf16 tensor-core GEMMs from their clock-locked A100-PCIe
+40 GB database, restricted to footprints ≥256 MB (the tables are "noflush", so smaller GEMMs sit
+partly in the 40 MB L2 and their nominal intensity is wrong).
+
+1. **The dip is mostly not power.** At 0.9–1.2× the ridge intensity, GEMMs reach **0.76, 0.80, 0.79**
+   of the roofline at 510, 705 and 900 MHz. At 510 MHz they draw **150 W of a 250 W cap**. Away from
+   the ridge they reach 0.9–1.0. This is roofline rounding: at the ridge, memory time equals compute
+   time, so any time the two don't overlap costs the most (worst case 0.5). Fitting
+   t = max(t_mem, t_comp) + (1 − ρ)·min(t_mem, t_comp) gives an overlap of **ρ ≈ 0.7** at the ridge.
+   Including the L2-resident GEMMs the dip looks deeper (0.61), because their intensity is mislabelled.
+2. **The additive power model over-predicts power near the ridge.** Dynamic power measured on the same
+   GEMMs is **0.82–0.92** of e_b·BW + e_f·FLOP/s between 0.3× and 1.2× the ridge, and additive only at
+   the extremes (which is where e_b and e_f were fitted). A shared "busy" term fitted jointly with them,
+   P − P_idle(f) = P_0(f) + e_b·BW + e_f·FLOP/s, removes it (0.97–1.04):
+   **P_0 = 45, 56, 72 W** at 510, 705, 900 MHz. With P_0 separated, e_b drops to 46–58 pJ/B and e_f to
+   ~0.50 pJ/FLOP. So a power roof drawn from additive coefficients is pessimistic at the ridge: it
+   counts the shared power twice, and real kernels there run at ~80% of the roofline and draw less still.
+   That is the gap between the power headroom and the achieved roofline.
+3. **Power does bind at full clock, through the clock.** The default governor's GEMMs sit at 240–248 W
+   (the cap controller holds 1–4% under 250 W). The clock falls from ~1225 MHz at low intensity to
+   ~1040 MHz near the ridge. Their ridge bin reads **0.56** even against the roofline at their own
+   achieved clock (n = 14). One possible cause is the clock oscillating within a kernel, which a
+   per-kernel average clock hides. **Open.**
+4. **Hypothesis: the shared busy power, not per-byte or per-FLOP energy, is what eats the budget at
+   full clock.** P_0 rises with clock and voltage (45 → 72 W from 510 to 900 MHz), and idle power climbs
+   from 47 to 67 W between 900 and 1410 MHz. Extrapolated to ~1300 MHz, P_0 plus idle may leave well
+   under 100 W for the per-byte and per-FLOP terms. That would explain why even pure streaming can't
+   hold a 1410 MHz lock under the cap. Untested; step 1 below.
+
+**Caveats.**
+- Their GEMM inputs are ±1 constants (`LIT_ENERGAIZER.md`), so e_f is a low-activity floor.
+- The bandwidth roof comes from read+write elementwise kernels. Read-dominant GEMMs exceed it (1.05–1.1
+  at low intensity).
+- The split between P_0 and e_b/e_f is a fit choice, because the predictors are correlated. Pinning it
+  needs a kernel family that varies busy-ness at fixed BW and FLOP/s.
+
+## 2. Is it thermal? No: temperature acts through the power budget
+
+- **No thermal throttling anywhere.** Across 15 thermal runs on four GPU types (A100, A6000, B200, up
+  to 73 °C), there were zero samples with the SW-thermal, HW-thermal or HW-slowdown reason bits. The
+  only limiter seen is the SW power cap (0x4).
+- **Leakage eats the cap.** Static power rises 0.7–1.6 W/°C, and the slope steepens with temperature.
+  At the median serving temperature it is **+14 W (A100) and +18 W (B200)** over cold idle. That puts the
+  power roof at serving temperature ~12% lower on the A100 and ~4% lower on the B200 (§6).
+- **At the cap, the clock is shed as the die heats,** by 2–6 MHz per °C (`fig_thermal_time`).
+- **Static under load is measurable, not a convention.** In 1 s load pauses below the cap, zero-activity
+  power equals the idle curve at the same die temperature: A100 +0.1 W, B200 −0.7 W median. It has no
+  dependence on bandwidth or HBM temperature (§11, §12; `fig_pause`).
+- **The per-byte energy has a temperature coefficient**, ~+0.17%/°C on the B200 (§12).
+
+So the cap binds earlier when the chip is hot, but no thermal limit binds. EnergAIzer's database has no
+temperature column, so it cannot see this.
+
+## 3. What our characterization refines in EnergAIzer
+
+| EnergAIzer assumption | Our evidence | Consequence | Test |
+|---|---|---|---|
+| Idle is "largely independent of the workload", measured once per clock | P_s(T, f): +14–18 W at serving temperature, validated under load by the pauses | The fitted dynamic coefficients absorb k·ΔT. Error should grow with run length and differ with cooling, which may feed the cross-GPU forecast error (L40S 12.7%). | Refit our kernels with and without P_s(T) and compare held-out error |
+| Activity α = module utilization | Their GEMMs use ±1 inputs; Meta: 1.70× throughput at a fixed cap with zeros vs random; LBNL: datapath ≈ half the FP16 matrix energy | C_tensor is calibrated at low switching activity, so real-weight GEMMs draw more | Same GEMM shape with random / ±1 / zero inputs on our A100 and B200 (no clock changes needed) |
+| Frequency is an input | Under the cap, frequency is an output of power demand and temperature (2–6 MHz/°C) | Capped predictions need the measured clock; the model can't say when or how far the clock drops | Predict the capped clock from P_cap − P_s(T) − P_0(f) and compare with our traces |
+| Kernels in sequence, prefill only | We model decode and continuous-batching serving | Out of their scope; complementary, not a refutation | n/a |
+
+We are not claiming EnergAIzer is wrong: their kernel MAPE is 3–4%. The claim is that idle-as-a-constant,
+low-activity calibration and frequency-as-input are the three places where serving-scale, hot, capped
+operation will diverge. Each has a test.
+
+## 4. Prior energy and power rooflines, and where we differ
+Verified 2026-11-20; see the citation check in the session notes.
+
+| Work | What it does | Temperature | Clock / cap | LLM serving |
+|---|---|---|---|---|
+| Choi, Vuduc et al. IPDPS'13; IPDPS'14; Choi thesis '15 | Energy roofline; 2014 adds a power cap: T = max(Wτ_f, Qτ_m, (Wε_f + Qε_m)/Δπ), with a flat power band around the balance point | no | cap yes; DVFS separate | no |
+| LBNL SC'25 (Antepara, Williams et al.) | P = min(TDP, P_const + Σ e_i·perf_i) over L1/L2/HBM/FPU; zero vs random inputs separate control from datapath; power plateau near balance | no | default DVFS, no sweep | GPT-NeoX training only |
+| Frontier, arXiv 2408.01552 (preprint) | Empirical sweep of AI × frequency lock × cap on MI250X, FP64 vector kernel | no | yes | no |
+| Meta "Power Roofline", MICRO'26 | ops/J axis, T ≤ min(T_peak, P_cap·EE); data-dependent GEMM power; decode attention power-bound on B200/GB200 | no | caps | decode attention kernels |
+| Ma et al., PPAM'26 | H200 decode is rarely power-bound; caps are inert unless large batch × long generation | no | caps vs clock locks | yes (eager-mode vLLM) |
+| EnergAIzer, ISPASS'26 | Per-kernel power predictor, α·C·V²f per module, idle per clock | no | clock as input | prefill kernels |
+| DVFS for serving: DynamoLLM, throttLL'eM (HPCA'25), POLCA/ASPLOS'24, Splitwise, GreenLLM, VoltanaLLM, BiScale | Energy-saving frequency control and placement | no | yes | yes |
+| **Ours (LIMINAL-E)** | Interpretable roofline with e_b, e_f, P_0 and P_s(T) per GPU; 4 generations | **yes, measured under load** | cap, measured clock | **decode/serving traces** |
+
+## 5. Candidate novel contributions, ranked with honest odds
+
+1. **Predicting when serving becomes power-bound, across GPU generations, from an interpretable model.**
+   The literature search found no analytic model of when decode or prefill becomes power-bound as a
+   function of intensity on datacenter GPUs. The closest are Meta (empirical, Blackwell only) and
+   Ma et al. (empirical, H200). We already have the observation: A100 serving is at the cap 80–93% of
+   busy time, B200 4.5%, H200's roof above its bandwidth roof. **Needs:** a held-out prediction (predict
+   a new GPU or config before measuring it). Highest value.
+2. **A temperature-dependent power roof.** No energy or power roofline models temperature. We measure
+   static power under load directly and show the roof moving ~12% on the A100 at serving temperature.
+   Leakage vs temperature on its own is old (CPU thermal modelling), so the claim must be the roofline
+   consequence, on serving, across cards. Moderate–high.
+3. **Decomposing the ridge gap:** overlap (performance) vs shared busy power (power model) vs cap
+   (clock). Rounding near balance is known (Choi's flat band, LBNL's plateau). Active-SM and constant
+   power terms exist in older GPU power models (e.g. Hong & Kim 2010). New is quantifying the P_0
+   double count across clocks and its share of the budget at full clock. Moderate.
+4. **The pause method** for static power under load. A small methods contribution that underpins (2).
+
+**Not novel on its own:** the power roofline idea (Choi 2014, Meta 2026), or an energy-optimal decode
+clock (DynamoLLM, throttLL'eM, GreenLLM, VoltanaLLM).
+
+## 6. Next steps, in order
+
+All of these run on our own cards without changing clocks or power limits.
+
+1. **Pin P_0 on our hardware with an occupancy sweep.** Vary the number of active SMs at fixed
+   per-SM work for a streaming kernel and a GEMM, on the A100 and B200, logging power, clock and
+   temperature at 10 ms. This separates busy power from per-byte and per-FLOP energy, gives P_0 at the
+   default (full) clock, and tests §1.4: does P_0 plus idle consume most of the A100's budget at full
+   clock?
+2. **Measure GEMM data dependence.** Run the same shapes with random, ±1 and zero inputs. This bounds
+   how far e_f moves with activity and how much the EnergAIzer-based roof understates power.
+3. **Sweep GEMMs across the ridge on our cards,** with power, clock and temperature at 10 ms. Reproduce
+   the 0.8 dip, and check whether the capped ridge loss (0.56) is clock oscillation within a kernel.
+4. **Make the power roof temperature-aware and validate it on serving.** Put P_s(T) and P_0 into
+   LIMINAL-E's roof, predict the fraction of busy time at the cap for each GPU's traces (A100, A6000,
+   B200, H200), and compare with measurement. Then make one held-out prediction before running it.
+5. **Write the positioning section** from §4–§5, citing Choi 2014 for the cap model (Meta's paper
+   misses it) and Ma et al. as the closest serving neighbour.
+
+Not planned: locked-clock experiments on the shared cluster (not allowed), and frequency-control
+policies (crowded; see §4).
