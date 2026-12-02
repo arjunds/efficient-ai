@@ -261,13 +261,26 @@ one A100 80GB PCIe (300 W, UUID GPU-b40a2d07) serves Qwen2-7B-Instruct, concurre
 tokens, in 60 s windows that start cold (idle to baseline, 50–52 °C) or pre-heated (DRAM stream to 68 °C), ABBA ×2.
 - Cold windows: cap flag set 34–50% of the time (mean 45%), clock 1403 MHz. Hot windows: **100%**, 1385 MHz.
 - Dose-response for this fixed workload: never capped up to 59 °C; 9% at 61 °C, 51% at 64, 97% at 67, 100% from 68.
-- Below the cap power rises **2.1 W/°C** (286 W at 54 °C → 298 W at 60 °C): leakage (0.77 W/°C) plus the per-byte
-  energy's temperature coefficient (THERMAL_IDLE.md §8, §12). On that slope demand reaches 300 W at **60.3 °C**, where the cap engages.
+- Below the cap power rises **1.8 W/°C** (n-weighted fit over the 54–60 °C bins, where the cap flag is set <5% of the
+  time; the 286 → 298 W endpoints alone give 2.1): leakage (0.77 W/°C) plus the per-byte energy's temperature
+  coefficient (THERMAL_IDLE.md §8, §12). On that line mean power reaches 300 W at **60.8 °C**, where the cap engages.
+  (Fitting all uncapped samples instead gives 1.34 W/°C: above 60 °C the samples left uncapped are the low-power ones.)
 - **The cost is small for memory-bound decode:** clock −1.3%, tok/s 83.5 → 83.3 (−0.2%), J/token +0.3%. "Capped"
   here means a 20–25 MHz clock trim, not a slowdown; the regime label overstates the effect for decode.
 - For the model: predicting time at the cap needs the **in-load** temperature slope (static + per-byte), not the idle
   one; with it, the onset is predicted to within ~1 °C.
 
-**Next:** the same controlled test on the B200 at a knife-edge config (its serving sits at the cap 4.5% of busy
-time, so the onset temperature there says how much hotter cooling would put it in the capped regime); refit
-LIMINAL-E's e_g with random-data tensor energy.
+**Next:** the same controlled test on the B200; refit LIMINAL-E's e_g with random-data tensor energy.
+
+**B200 recipe.** No dense TP1 B200 serving run is ever capped; the closest is Qwen2-72B c16 (alpaca/sharegpt):
+mean 907 W, p99 920 W at 47 °C. The B200 die stayed ≤ 59 °C even under full GEMMs (power_char), so a DRAM
+stream cannot pre-heat it far: use the GEMM heater and a reachable target. The hot windows probably will not reach
+the cap; the result is then the B200's in-load slope and the extrapolated onset temperature (summary.json `slope`),
+i.e. how far the B200's cooling keeps serving from the cap.
+```
+TEMPCAP_ARGS="--model Qwen/Qwen2-72B-Instruct --conc 16 --gpu_mem_util 0.9 --heater gemm --t_hot 58 --heat_max_s 600" \
+  GPU_TAG=B200 bash runai/tempcap_job.sh
+```
+`--conc 16` is a closed batch of 16 (prefills aligned), not the validation runs' staggered closed loop. If 58 °C is not
+reached in 600 s the window starts at whatever temperature the heater got to (recorded in windows.json phases).
+About 8 windows × (60 s + up to 10 min heat/cool) ≈ 1–1.5 h plus model load.

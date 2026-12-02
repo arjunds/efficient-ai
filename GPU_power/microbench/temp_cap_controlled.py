@@ -11,9 +11,18 @@ in ABBA order (cold, hot, hot, cold, ...), so slow drift cancels. Each window se
 Qwen2-7B-Instruct, concurrency 1 (one request at a time), alpaca prompts from prompts_alpaca.json,
 exactly --output_len tokens (EOS ignored), eager, prefix caching: the A100_prov a100_eager alpaca_c1 config.
 NVML at 10 ms throughout (power, SM clock, temperature, throttle reasons) + HBM temperature.
-Outputs <out>/samples.csv, mem_temp.csv, windows.json; --analyze writes summary.json.
+Outputs <out>/samples.csv, mem_temp.csv, windows.json; --analyze writes summary.json, including the in-load
+slope dP/dT over uncapped serving samples and the temperature where that line reaches the cap (the onset,
+extrapolated when the hot windows never reach it).
+--conc N runs N requests per generate() call; with exact output lengths they finish together, so this is a
+closed batch of N (prefills aligned), not the staggered closed loop of the validation runs.
+--heater gemm pre-heats with an fp16 8192^3 matmul instead of the DRAM stream (needed on the B200, whose die
+stayed <= 59 C even under full GEMMs in power_char).
 No clock or power-limit change.
   python3 microbench/temp_cap_controlled.py --out microbench/tempcap_A100
+  B200 (closest serving config to the 1000 W cap: Qwen2-72B c16, peak 920 W at 47 C):
+  python3 microbench/temp_cap_controlled.py --out microbench/tempcap_B200 --model Qwen/Qwen2-72B-Instruct \
+      --conc 16 --gpu_mem_util 0.9 --heater gemm --t_hot 58 --heat_max_s 600
 """
 import argparse
 import csv
@@ -63,7 +72,8 @@ def run(a):
         rng = random.Random(1234)
         for _ in range(5):                                   # warm-up (compile, caches)
             llm.generate([rng.choice(pool)], sp, use_tqdm=False)
-        heater = mb.StreamOp(mb.dram_ws()); heater.tune(0.03)
+        heater = mb._mk_gemm(8192) if a.heater == "gemm" else mb.StreamOp(mb.dram_ws())
+        heater.tune(0.03)
 
         def idle(label, min_s, max_s, done):
             t0 = time.time()
@@ -89,8 +99,8 @@ def run(a):
             T0 = temp()
             t0 = time.time(); n_req = n_tok = 0
             while time.time() - t0 < a.window_s:
-                out = llm.generate([rng.choice(pool)], sp, use_tqdm=False)
-                n_req += 1; n_tok += len(out[0].outputs[0].token_ids)
+                out = llm.generate([rng.choice(pool) for _ in range(a.conc)], sp, use_tqdm=False)
+                n_req += len(out); n_tok += sum(len(o.outputs[0].token_ids) for o in out)
             t1 = time.time()
             wins.append(dict(i=i, cond=cond, t0=t0, t1=t1, T_start=T0, T_end=temp(), requests=n_req, tokens=n_tok))
             print(f"[tempcap] window {i} {cond:<4} T {T0}->{temp()} C  {n_tok / (t1 - t0):.1f} tok/s", flush=True)
@@ -129,12 +139,24 @@ def analyze(d):
         if m.sum() >= 200:
             dose.append(dict(T=float(c), n=int(m.sum()), cap_frac=float(np.mean(capbit[m])), clk=float(np.mean(clk[m])),
                              P=float(np.mean(P[m]))))
+    # in-load slope: per-degree bins where the cap flag is set < 5% of the time (above that, the uncapped samples
+    # left are the low-power ones, which biases the slope down); onset = where the line reaches the enforced cap
+    cap_w = W["info"]["power_limit_w"]
+    B = [x for x in dose if x["cap_frac"] < 0.05]
+    slope = None
+    if len(B) >= 3 and B[-1]["T"] - B[0]["T"] >= 3:
+        k, b = np.polyfit([x["T"] for x in B], [x["P"] for x in B], 1, w=np.sqrt([x["n"] for x in B]))
+        slope = dict(w_per_c=float(k), intercept=float(b), n_bins=len(B), T_range=[B[0]["T"], B[-1]["T"]],
+                     onset_mean_c=float((cap_w - b) / k) if k > 0 else None, cap_w=cap_w,
+                     note="bins with cap_frac < 5%; onset_mean_c: where mean serving power reaches the cap, "
+                          "extrapolated if beyond T_range")
     by = {}
     for cond in ("cold", "hot"):
         S = [x for x in out if x["cond"] == cond]
         by[cond] = {k: float(np.mean([x[k] for x in S])) for k in ("T_start", "T_median", "cap_frac", "clk_mean", "P_mean",
                                                                     "tok_s", "j_per_token")}
-    json.dump(dict(info=W["info"], windows=out, by_condition=by, dose=dose), open(os.path.join(d, "summary.json"), "w"), indent=1)
+    json.dump(dict(info=W["info"], windows=out, by_condition=by, dose=dose, slope=slope, args=W.get("args", {})),
+              open(os.path.join(d, "summary.json"), "w"), indent=1)
     print(f"{'win':>3} {'cond':<5}{'T0':>5}{'Tmed':>6}{'cap%':>6}{'clk':>7}{'P':>7}{'tok/s':>7}{'J/tok':>7}")
     for x in out:
         print(f"{x['i']:3d} {x['cond']:<5}{x['T_start']:5.0f}{x['T_median']:6.1f}{100 * x['cap_frac']:6.0f}{x['clk_mean']:7.0f}"
@@ -145,6 +167,9 @@ def analyze(d):
     print("dose-response (serving samples by die temperature):")
     for x in dose:
         print(f"  {x['T']:4.0f} C  n={x['n']:5d}  cap {100 * x['cap_frac']:5.1f}%  clk {x['clk']:6.0f}  P {x['P']:6.1f}")
+    if slope:
+        print(f"in-load slope {slope['w_per_c']:.2f} W/C over {slope['T_range'][0]:.0f}-{slope['T_range'][1]:.0f} C ({slope['n_bins']} bins); "
+              f"mean power reaches the {cap_w:.0f} W cap at {slope['onset_mean_c']:.1f} C")
 
 
 def main():
@@ -162,6 +187,8 @@ def main():
     ap.add_argument("--cool_max_s", type=float, default=420.0)
     ap.add_argument("--gpu_mem_util", type=float, default=0.85)
     ap.add_argument("--baseline_s", type=float, default=90.0)
+    ap.add_argument("--conc", type=int, default=1, help="requests per generate() call (closed batch)")
+    ap.add_argument("--heater", choices=("stream", "gemm"), default="stream")
     a = ap.parse_args()
     if a.analyze:
         analyze(a.analyze)

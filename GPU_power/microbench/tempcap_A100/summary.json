@@ -279,5 +279,32 @@
    "clk": 1385.038627935723,
    "P": 298.00355428512563
   }
- ]
+ ],
+ "slope": {
+  "w_per_c": 1.780565458348617,
+  "intercept": 191.67736742006713,
+  "n_bins": 7,
+  "T_range": [
+   54.0,
+   60.0
+  ],
+  "onset_mean_c": 60.8360855659845,
+  "cap_w": 300.0,
+  "note": "bins with cap_frac < 5%; onset_mean_c: where mean serving power reaches the cap, extrapolated if beyond T_range"
+ },
+ "args": {
+  "out": "microbench/tempcap_A100",
+  "analyze": null,
+  "model": "Qwen/Qwen2-7B-Instruct",
+  "prompt_file": "prompts_alpaca.json",
+  "output_len": 256,
+  "window_s": 60.0,
+  "reps": 4,
+  "t_hot": 68.0,
+  "heat_max_s": 300.0,
+  "cool_min_s": 60.0,
+  "cool_max_s": 420.0,
+  "gpu_mem_util": 0.85,
+  "baseline_s": 90.0
+ }
 }

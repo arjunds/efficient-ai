@@ -1,6 +1,7 @@
 #!/bin/bash
 # Controlled cold vs pre-heated serving test (microbench/temp_cap_controlled.py) in a KAI pod.
 #   JOB_SCRIPT=tempcap_job.sh NAME=tempcap-a100 GPU_TAG=A100 bash runai/launch_a100_kai.sh
+# B200: TEMPCAP_ARGS="--model Qwen/Qwen2-72B-Instruct --conc 16 --gpu_mem_util 0.9 --heater gemm --t_hot 58 --heat_max_s 600" GPU_TAG=B200 bash runai/tempcap_job.sh
 # Output: microbench/tempcap_<GPU_TAG>/{samples.csv,mem_temp.csv,windows.json,summary.json}. No clock or power-limit change.
 set -u
 cd "$(dirname "$0")/.."
