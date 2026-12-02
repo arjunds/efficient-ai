@@ -162,18 +162,23 @@ def analyze(d):
     tau = np.full(len(t), np.nan); condv = np.full(len(t), "", dtype=object)
     for w in W["windows"]:
         m = (t >= w["t0"]) & (t <= w["t1"]); tau[m] = t[m] - w["t0"]; condv[m] = w["cond"]
-    sv = np.isfinite(tau) & ~capbit
+    # temperature and cap from all samples (a fully capped condition still has a temperature); power from
+    # uncapped samples only, so dP is reported only where both conditions have >= 50 of them
+    sv = np.isfinite(tau)
     step = max(5.0, W.get("args", {}).get("window_s", 60.0) / 6)
     for lo in np.arange(0, W.get("args", {}).get("window_s", 60.0), step):
         mc = sv & (condv == "cold") & (tau >= lo) & (tau < lo + step)
         mh = sv & (condv == "hot") & (tau >= lo) & (tau < lo + step)
         if mc.sum() < 50 or mh.sum() < 50:
             continue
+        uc, uh = mc & ~capbit, mh & ~capbit
+        dP = float(P[uh].mean() - P[uc].mean()) if uc.sum() >= 50 and uh.sum() >= 50 else None
         contrast["bins"].append(dict(tau=[float(lo), float(lo + step)], n=[int(mc.sum()), int(mh.sum())],
                                      T_cold=float(T[mc].mean()), T_hot=float(T[mh].mean()),
                                      dT=float(T[mh].mean() - T[mc].mean()),
-                                     P_cold=float(P[mc].mean()), P_hot=float(P[mh].mean()),
-                                     dP=float(P[mh].mean() - P[mc].mean())))
+                                     cap_cold=float(capbit[mc].mean()), cap_hot=float(capbit[mh].mean()),
+                                     P_cold=float(P[uc].mean()) if uc.sum() else None,
+                                     P_hot=float(P[uh].mean()) if uh.sum() else None, dP=dP))
     for cond in ("cold", "hot"):
         m = sv & (condv == cond)
         if m.sum() > 100:
@@ -182,8 +187,9 @@ def analyze(d):
         b0, b1 = contrast["bins"][0], contrast["bins"][-1]
         contrast["dT_first_bin"], contrast["dT_last_bin"] = b0["dT"], b1["dT"]
         # pairs estimator through the origin at matched time-into-window: workload phase held fixed
-        num = sum(sum(x["n"]) * x["dP"] * x["dT"] for x in contrast["bins"])
-        den = sum(sum(x["n"]) * x["dT"] ** 2 for x in contrast["bins"])
+        PB = [x for x in contrast["bins"] if x["dP"] is not None]
+        num = sum(sum(x["n"]) * x["dP"] * x["dT"] for x in PB)
+        den = sum(sum(x["n"]) * x["dT"] ** 2 for x in PB)
         contrast["dP_dT_pairs_w_per_c"] = float(num / den) if den > 0 else None
     by = {}
     for cond in ("cold", "hot"):
@@ -207,7 +213,8 @@ def analyze(d):
         print("thermal contrast (did the pre-heat survive?):")
         for x in contrast["bins"]:
             print(f"  tau {x['tau'][0]:5.0f}-{x['tau'][1]:<5.0f} T cold {x['T_cold']:5.1f} hot {x['T_hot']:5.1f} "
-                  f"dT {x['dT']:+5.1f}  dP {x['dP']:+6.1f} W")
+                  f"dT {x['dT']:+5.1f}  cap {100 * x['cap_cold']:3.0f}% -> {100 * x['cap_hot']:3.0f}%  "
+                  f"dP {'n/a' if x['dP'] is None else format(x['dP'], '+6.1f')} W")
         print(f"  dT/dt cold {contrast.get('dT_dt_cold_c_per_min', float('nan')):+.1f} C/min, "
               f"hot {contrast.get('dT_dt_hot_c_per_min', float('nan')):+.1f} C/min; "
               f"separation {contrast['dT_first_bin']:+.1f} -> {contrast['dT_last_bin']:+.1f} C")

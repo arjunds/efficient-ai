@@ -289,8 +289,129 @@
    60.0
   ],
   "onset_mean_c": 60.8360855659845,
+  "onset_beyond_fit_c": 0.8,
+  "onset_usable": true,
+  "headroom_w": 1.9641105990783672,
   "cap_w": 300.0,
-  "note": "bins with cap_frac < 5%; onset_mean_c: where mean serving power reaches the cap, extrapolated if beyond T_range"
+  "note": "bins with cap_frac < 5%. onset_mean_c is where the fitted line reaches the cap; it is only meaningful when onset_usable (within 10 C of the fit range). The static-power curve is convex (THERMAL_IDLE.md S10), so a long extrapolation is not just imprecise but biased."
+ },
+ "contrast": {
+  "bins": [
+   {
+    "tau": [
+     0.0,
+     10.0
+    ],
+    "n": [
+     3981,
+     3990
+    ],
+    "T_cold": 56.31273549359457,
+    "T_hot": 68.24035087719298,
+    "dT": 11.927615383598408,
+    "cap_cold": 0.0025119316754584277,
+    "cap_hot": 1.0,
+    "P_cold": 291.03820120876355,
+    "P_hot": null,
+    "dP": null
+   },
+   {
+    "tau": [
+     10.0,
+     20.0
+    ],
+    "n": [
+     3982,
+     3999
+    ],
+    "T_cold": 59.84053239578101,
+    "T_hot": 68.28482120530133,
+    "dT": 8.444288809520316,
+    "cap_cold": 0.047463586137619286,
+    "cap_hot": 1.0,
+    "P_cold": 297.29256630635376,
+    "P_hot": null,
+    "dP": null
+   },
+   {
+    "tau": [
+     20.0,
+     30.0
+    ],
+    "n": [
+     3957,
+     3998
+    ],
+    "T_cold": 62.40333586050038,
+    "T_hot": 68.41220610305153,
+    "dT": 6.008870242551154,
+    "cap_cold": 0.28102097548647964,
+    "cap_hot": 1.0,
+    "P_cold": 299.222807029877,
+    "P_hot": null,
+    "dP": null
+   },
+   {
+    "tau": [
+     30.0,
+     40.0
+    ],
+    "n": [
+     3992,
+     3996
+    ],
+    "T_cold": 64.20866733466934,
+    "T_hot": 68.4391891891892,
+    "dT": 4.23052185451985,
+    "cap_cold": 0.5723947895791583,
+    "cap_hot": 1.0,
+    "P_cold": 299.85039308728767,
+    "P_hot": null,
+    "dP": null
+   },
+   {
+    "tau": [
+     40.0,
+     50.0
+    ],
+    "n": [
+     3997,
+     3997
+    ],
+    "T_cold": 65.556167125344,
+    "T_hot": 68.44833625218914,
+    "dT": 2.8921691268451326,
+    "cap_cold": 0.7868401300975731,
+    "cap_hot": 1.0,
+    "P_cold": 300.48809154929575,
+    "P_hot": null,
+    "dP": null
+   },
+   {
+    "tau": [
+     50.0,
+     60.0
+    ],
+    "n": [
+     3990,
+     3996
+    ],
+    "T_cold": 66.52706766917294,
+    "T_hot": 68.50975975975976,
+    "dT": 1.9826920905868235,
+    "cap_cold": 0.9345864661654135,
+    "cap_hot": 1.0,
+    "P_cold": 299.7945440613027,
+    "P_hot": null,
+    "dP": null
+   }
+  ],
+  "note": "T/P by time-into-window for each condition; dT is the surviving separation",
+  "dT_dt_cold_c_per_min": 11.796152523850024,
+  "dT_dt_hot_c_per_min": 0.33449509250631304,
+  "dT_first_bin": 11.927615383598408,
+  "dT_last_bin": 1.9826920905868235,
+  "dP_dT_pairs_w_per_c": null
  },
  "args": {
   "out": "microbench/tempcap_A100",

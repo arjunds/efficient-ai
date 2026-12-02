@@ -347,6 +347,20 @@ extrapolation is biased, not merely imprecise. `slope` now carries `onset_beyond
 onset line. (Unrelated, for whoever owns the figure: panel (a) is a dual-axis plot — cap% and SM clock on one
 frame — which invites reading a crossing that has no meaning. Two panels, or clock as a colour, would be safer.)
 
+**Retro-check of §9 (A100) with the same contrast block** (2026-12-02; the block now takes temperature and cap
+from all samples and power from uncapped ones only, since the A100's hot legs are 100% capped and had no bins
+before). The A100 result **survives at matched time-into-window**: in the first 10 s, cold 56.3 °C / 0% capped vs
+hot 68.2 °C / 100%. But its pre-heat is also not a held condition: the hot legs sit at 68.2–68.5 °C (+0.3 °C/min),
+which is this workload's own equilibrium, and the cold legs climb 56 → 66.5 °C (+11.8 °C/min), cap 0 → 93%, so
+the separation is +11.9 → +2.0 °C. "Cold" is a warm-up transient, not a second steady state.
+
+**What that means for the validation labels.** On both cards the near-cap workload's steady state is capped
+(A100 Qwen2-7B c1 at 68 °C: 100%), and "uncapped" is what a short benchmark sees while the die warms. The B200
+CUDA-graphs reference `logs/B200_prov/tp1ref/Qwen2-72B-Instruct/alpaca_c16` shows it inside one run: cap 23% in
+the first 10 s (45.5 °C), 54%, 67%, 91%, 89% by 40–50 s (52 °C). So a 50–60 s window's capped/uncapped label
+partly records where the die started. LIMINAL-E's cap calls should be scored against steady state, or with
+the starting temperature as an input.
+
 **Next:** a causal B200 test needs the workload sitting near 1000 W, which means prefill volume — `input_len 512`
 under a continuously-batched loop (the provisioning sweep's load model) instead of this script's aligned closed
 batch — plus a heater that *holds* the die above the workload's equilibrium rather than getting there first, and

@@ -73,8 +73,11 @@ def main():
                        bbox=dict(fc=SURF, ec="none", pad=1.5))
         a.set_xlabel("time into the 60 s serving window (s)"); a.set_ylabel("die temperature (°C)")
         a.legend(fontsize=8, frameon=False, loc="lower right")
+        b0 = C["bins"][0]
+        tail = (f"dP/dT at matched time = {C['dP_dT_pairs_w_per_c']:.1f} W/°C" if C.get("dP_dT_pairs_w_per_c") is not None
+                else f"first {b0['tau'][1]:.0f} s: cap {100 * b0['cap_cold']:.0f}% cold vs {100 * b0['cap_hot']:.0f}% hot")
         a.set_title(f"Design check: did the pre-heat survive?\nseparation {C['dT_first_bin']:+.1f} → "
-                    f"{C['dT_last_bin']:+.1f} °C; dP/dT at matched time = {C['dP_dT_pairs_w_per_c']:.1f} W/°C",
+                    f"{C['dT_last_bin']:+.1f} °C; {tail}",
                     loc="left", fontsize=9, color=INK)
     fig.tight_layout()
     fig.savefig(os.path.join(os.path.dirname(HERE), "talk_figs", "fig_tempcap.png" if tag == "A100" else f"fig_tempcap_{tag}.png"), dpi=150, facecolor=SURF)
