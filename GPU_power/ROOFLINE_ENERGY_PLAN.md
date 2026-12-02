@@ -270,9 +270,12 @@ tokens, in 60 s windows that start cold (idle to baseline, 50–52 °C) or pre-h
 - For the model: predicting time at the cap needs the **in-load** temperature slope (static + per-byte), not the idle
   one; with it, the onset is predicted to within ~1 °C.
 
-**Next:** the same controlled test on the B200; refit LIMINAL-E's e_g with random-data tensor energy.
+**Next:** ~~the same controlled test on the B200~~ — run, **§10**: the design does not transfer and the result is
+a null; refit LIMINAL-E's e_g with random-data tensor energy.
 
-**B200 recipe.** No dense TP1 B200 serving run is ever capped; the closest is Qwen2-72B c16 (alpaca/sharegpt):
+**B200 recipe.** **Superseded 2026-12-02 by §10** — the 72B is no longer stageable, and "never capped" below is an
+eager-mode artifact: the same model and concurrency with CUDA graphs is capped 64.8% of the time. Kept for the record.
+No dense TP1 B200 serving run is ever capped; the closest is Qwen2-72B c16 (alpaca/sharegpt):
 mean 907 W, p99 920 W at 47 °C. The B200 die stayed ≤ 59 °C even under full GEMMs (power_char), so a DRAM
 stream cannot pre-heat it far: use the GEMM heater and a reachable target. The hot windows probably will not reach
 the cap; the result is then the B200's in-load slope and the extrapolated onset temperature (summary.json `slope`),
@@ -284,3 +287,68 @@ TEMPCAP_ARGS="--model Qwen/Qwen2-72B-Instruct --conc 16 --gpu_mem_util 0.9 --hea
 `--conc 16` is a closed batch of 16 (prefills aligned), not the validation runs' staggered closed loop. If 58 °C is not
 reached in 600 s the window starts at whatever temperature the heater got to (recorded in windows.json phases).
 About 8 windows × (60 s + up to 10 min heat/cool) ≈ 1–1.5 h plus model load.
+
+## 10. Step 4 on the B200: the controlled design does not transfer (2026-12-02)
+
+`microbench/b200_tempcap.sbatch` (job 11520168, dgx019, 16:46), `microbench/tempcap_B200/`,
+`talk_figs/fig_tempcap_B200.png`. Qwen2.5-32B-Instruct, concurrency 64, **CUDA graphs**, alpaca, 256 output
+tokens, 60 s windows, ABBA ×2; cold = idle to baseline (43 °C), hot = fp16 8192³ GEMM heater to 62 °C.
+
+**Two corrections to §9's recipe before it could run.**
+1. Qwen2-72B is not stageable: `b200_large.sbatch` deletes it from the shared cache by design (its header says
+   to) and `/vast/projects` has 42 GB free against its 145 GB.
+2. *"No dense TP1 B200 serving run is ever capped … peak 920 W at 47 °C"* is an **eager-mode artifact**. That
+   reading comes from `logs/B200_large`, which runs `enforce_eager=True`. The same model at the same
+   concurrency with CUDA graphs (`logs/B200_prov/tp1ref`) draws 986 W mean / 999 W peak with the SW power-cap
+   flag set **64.8%** of the time, sorted by die temperature inside that one 50 s run: 0% at 44 °C, 52.9% at 47,
+   72.2% at 51, 89.8% at 52. Eager is the handicap, not B200 cooling — eager 7B c64 draws 576 W.
+   `temp_cap_controlled.py` gained `--eager` (default 1, so the A100 run of §9 is unchanged).
+
+**Result: a null, and an uninformative one.** cap flag 1% cold vs 2% hot, clock 1964 → 1962 MHz, 2040 → 2042
+tok/s, 0.315 → 0.318 J/token. Neither condition came near the cap. Two independent reasons, both structural.
+
+**Reason 1 — the workload landed at 641 W, not the 963 W the same config shows observationally.** The reference
+run (`logs/B200_prov/graphs/Qwen2.5-32B-Instruct/alpaca_c64`) uses `input_len 512` under a continuously-batched
+closed loop; this script issues a closed batch of 64 *raw* alpaca prompts per `generate()` call, so the prefills
+align into one burst and the rest of the window is pure decode. **B200 serving power near the cap is driven by
+prefill/decode mixing, not by decode.** Sustained power here is p50 644 W, p99 725 W — **275 W of headroom at
+p99**. Same story as §8: dense GEMM work caps, memory-bound decode does not.
+
+**Reason 2 — the pre-heat does not survive the window.** New `contrast` block in `summary.json`, panel (c) of the
+figure. The hot legs sit flat at 55.8 °C (**+0.1 °C/min**) — already at the workload's equilibrium — while the cold
+legs climb 50.4 → 55.0 °C (**+4.8 °C/min**). The 20 °C separation at window start is +5.3 °C over the first 10 s
+and **+0.8 °C over the last**. Both causes are structural: the B200's thermal time constant is short (it sheds
+~17 °C in the first minute of idle, THERMAL_IDLE.md §12 data), and the GEMM heater runs at ~1000 W against a
+641 W workload, so a "pre-heated" card *cools* while it serves. The A100 escaped both — its config ran at
+286–298 W against a 300 W cap, i.e. at nearly the heater's own power, so its hot windows held 68 °C throughout.
+
+> **Design rule.** The cold/hot design is only valid when the heater's steady-state temperature is close to the
+> workload's own. Otherwise the pre-heat is a transient and the two conditions measure the same equilibrium
+> twice. Check `contrast.dT_last_bin` before interpreting any future run; `--analyze` on `tempcap_A100/` adds
+> the block retrospectively.
+
+**What the cap flag did do.** It fired in all 8 windows — 727 of 47,506 serving samples — at a mean *sustained*
+644 W but a max *instantaneous* 1346 W: these are prefill spikes clipped within the 10 ms NVML window, not
+sustained capping. Hot windows hold 403 of them against 324 cold (per window 121/89/103/90 vs 70/84/87/83), so
+temperature raises the spike-clipping rate by about a quarter. With 275 W of headroom at p99 there is still no
+knife-edge to tip, which is consistent with §5's "B200 serving at the cap only 4.5% of busy time".
+
+**The in-load slope is not identified by this run.** Estimates span **3.0–5.1 W/°C**: 3.04 from the matched-time
+pairs estimator (the §7/§8 method, workload phase held fixed), 3.36 from the binned fit the script reports, 4.71
+naive, 5.10 fitted jointly with time-into-window. R² = 0.031, and within a single 1 °C bin power has σ ≈ 40 W
+against a ~2 °C contrast. Only the pairs value has the time confound removed (within a cold leg corr(T, τ) =
++0.88), and 3.0 W/°C sits where the A100's 1.8 W/°C lands when scaled by the two cards' idle k (1.64 vs 0.77) —
+so treat it as plausible, not measured.
+
+**Guard added.** `slope.onset_mean_c` reported **160.7 °C** here: a 105 °C extrapolation past the fit range and
+above the card's shutdown temperature. The static-power curve is convex (THERMAL_IDLE.md §10), so a long
+extrapolation is biased, not merely imprecise. `slope` now carries `onset_beyond_fit_c`, `onset_usable` and
+`headroom_w`; the console line flags an unusable onset and the figure prints the headroom instead of drawing an
+onset line. (Unrelated, for whoever owns the figure: panel (a) is a dual-axis plot — cap% and SM clock on one
+frame — which invites reading a crossing that has no meaning. Two panels, or clock as a colour, would be safer.)
+
+**Next:** a causal B200 test needs the workload sitting near 1000 W, which means prefill volume — `input_len 512`
+under a continuously-batched loop (the provisioning sweep's load model) instead of this script's aligned closed
+batch — plus a heater that *holds* the die above the workload's equilibrium rather than getting there first, and
+shorter windows (5–10 s) so more of the pre-heat survives. Also open: refit LIMINAL-E's e_g with random-data
+tensor energy and recheck capped J/token; panel (c) for the B200 ridge sweep (§8).

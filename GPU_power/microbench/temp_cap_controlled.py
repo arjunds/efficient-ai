@@ -20,9 +20,10 @@ closed batch of N (prefills aligned), not the staggered closed loop of the valid
 stayed <= 59 C even under full GEMMs in power_char).
 No clock or power-limit change.
   python3 microbench/temp_cap_controlled.py --out microbench/tempcap_A100
-  B200 (closest serving config to the 1000 W cap: Qwen2-72B c16, peak 920 W at 47 C):
-  python3 microbench/temp_cap_controlled.py --out microbench/tempcap_B200 --model Qwen/Qwen2-72B-Instruct \
-      --conc 16 --gpu_mem_util 0.9 --heater gemm --t_hot 58 --heat_max_s 600
+  B200 (knife-edge config from logs/B200_prov/graphs: Qwen2.5-32B c64 with graphs, 963 W, cap flag 0% at 49 C
+  rising to 49% at 58 C):
+  python3 microbench/temp_cap_controlled.py --out microbench/tempcap_B200 --model Qwen/Qwen2.5-32B-Instruct \
+      --conc 64 --eager 0 --gpu_mem_util 0.9 --heater gemm --t_hot 62 --heat_max_s 300 --cool_max_s 240
 """
 import argparse
 import csv
@@ -65,8 +66,8 @@ def run(a):
     print("[tempcap]", info, flush=True)
     wins, phases = [], []
     try:
-        llm = LLM(model=a.model, dtype="float16", enforce_eager=True, enable_prefix_caching=True,
-                  gpu_memory_utilization=a.gpu_mem_util, max_model_len=4096, seed=0)
+        llm = LLM(model=a.model, dtype="float16", enforce_eager=bool(a.eager), enable_prefix_caching=True,
+                  gpu_memory_utilization=a.gpu_mem_util, max_model_len=a.max_model_len, seed=0)
         sp = make_sampling_params(a.output_len, force_exact=True)
         pool = json.load(open(a.prompt_file))
         rng = random.Random(1234)
@@ -146,16 +147,51 @@ def analyze(d):
     slope = None
     if len(B) >= 3 and B[-1]["T"] - B[0]["T"] >= 3:
         k, b = np.polyfit([x["T"] for x in B], [x["P"] for x in B], 1, w=np.sqrt([x["n"] for x in B]))
+        onset = float((cap_w - b) / k) if k > 0 else None
+        beyond = None if onset is None else round(onset - B[-1]["T"], 1)
         slope = dict(w_per_c=float(k), intercept=float(b), n_bins=len(B), T_range=[B[0]["T"], B[-1]["T"]],
-                     onset_mean_c=float((cap_w - b) / k) if k > 0 else None, cap_w=cap_w,
-                     note="bins with cap_frac < 5%; onset_mean_c: where mean serving power reaches the cap, "
-                          "extrapolated if beyond T_range")
+                     onset_mean_c=onset, onset_beyond_fit_c=beyond, onset_usable=bool(beyond is not None and beyond <= 10),
+                     headroom_w=float(cap_w - max(x["P"] for x in B)), cap_w=cap_w,
+                     note="bins with cap_frac < 5%. onset_mean_c is where the fitted line reaches the cap; it is only "
+                          "meaningful when onset_usable (within 10 C of the fit range). The static-power curve is convex "
+                          "(THERMAL_IDLE.md S10), so a long extrapolation is not just imprecise but biased.")
+    # Did the pre-heat survive the window? The design assumes the hot windows stay hot. On a card whose
+    # thermal time constant is short relative to window_s, or whose heater is much hotter than the workload,
+    # the hot legs relax to the workload's own equilibrium and the contrast collapses (see the B200 run).
+    contrast = dict(bins=[], note="T/P by time-into-window for each condition; dT is the surviving separation")
+    tau = np.full(len(t), np.nan); condv = np.full(len(t), "", dtype=object)
+    for w in W["windows"]:
+        m = (t >= w["t0"]) & (t <= w["t1"]); tau[m] = t[m] - w["t0"]; condv[m] = w["cond"]
+    sv = np.isfinite(tau) & ~capbit
+    step = max(5.0, W.get("args", {}).get("window_s", 60.0) / 6)
+    for lo in np.arange(0, W.get("args", {}).get("window_s", 60.0), step):
+        mc = sv & (condv == "cold") & (tau >= lo) & (tau < lo + step)
+        mh = sv & (condv == "hot") & (tau >= lo) & (tau < lo + step)
+        if mc.sum() < 50 or mh.sum() < 50:
+            continue
+        contrast["bins"].append(dict(tau=[float(lo), float(lo + step)], n=[int(mc.sum()), int(mh.sum())],
+                                     T_cold=float(T[mc].mean()), T_hot=float(T[mh].mean()),
+                                     dT=float(T[mh].mean() - T[mc].mean()),
+                                     P_cold=float(P[mc].mean()), P_hot=float(P[mh].mean()),
+                                     dP=float(P[mh].mean() - P[mc].mean())))
+    for cond in ("cold", "hot"):
+        m = sv & (condv == cond)
+        if m.sum() > 100:
+            contrast[f"dT_dt_{cond}_c_per_min"] = float(np.polyfit(tau[m], T[m], 1)[0] * 60)
+    if contrast["bins"]:
+        b0, b1 = contrast["bins"][0], contrast["bins"][-1]
+        contrast["dT_first_bin"], contrast["dT_last_bin"] = b0["dT"], b1["dT"]
+        # pairs estimator through the origin at matched time-into-window: workload phase held fixed
+        num = sum(sum(x["n"]) * x["dP"] * x["dT"] for x in contrast["bins"])
+        den = sum(sum(x["n"]) * x["dT"] ** 2 for x in contrast["bins"])
+        contrast["dP_dT_pairs_w_per_c"] = float(num / den) if den > 0 else None
     by = {}
     for cond in ("cold", "hot"):
         S = [x for x in out if x["cond"] == cond]
         by[cond] = {k: float(np.mean([x[k] for x in S])) for k in ("T_start", "T_median", "cap_frac", "clk_mean", "P_mean",
                                                                     "tok_s", "j_per_token")}
-    json.dump(dict(info=W["info"], windows=out, by_condition=by, dose=dose, slope=slope, args=W.get("args", {})),
+    json.dump(dict(info=W["info"], windows=out, by_condition=by, dose=dose, slope=slope, contrast=contrast,
+                   args=W.get("args", {})),
               open(os.path.join(d, "summary.json"), "w"), indent=1)
     print(f"{'win':>3} {'cond':<5}{'T0':>5}{'Tmed':>6}{'cap%':>6}{'clk':>7}{'P':>7}{'tok/s':>7}{'J/tok':>7}")
     for x in out:
@@ -167,9 +203,21 @@ def analyze(d):
     print("dose-response (serving samples by die temperature):")
     for x in dose:
         print(f"  {x['T']:4.0f} C  n={x['n']:5d}  cap {100 * x['cap_frac']:5.1f}%  clk {x['clk']:6.0f}  P {x['P']:6.1f}")
+    if contrast.get("bins"):
+        print("thermal contrast (did the pre-heat survive?):")
+        for x in contrast["bins"]:
+            print(f"  tau {x['tau'][0]:5.0f}-{x['tau'][1]:<5.0f} T cold {x['T_cold']:5.1f} hot {x['T_hot']:5.1f} "
+                  f"dT {x['dT']:+5.1f}  dP {x['dP']:+6.1f} W")
+        print(f"  dT/dt cold {contrast.get('dT_dt_cold_c_per_min', float('nan')):+.1f} C/min, "
+              f"hot {contrast.get('dT_dt_hot_c_per_min', float('nan')):+.1f} C/min; "
+              f"separation {contrast['dT_first_bin']:+.1f} -> {contrast['dT_last_bin']:+.1f} C")
+        if contrast.get("dP_dT_pairs_w_per_c") is not None:
+            print(f"  dP/dT at matched time-into-window = {contrast['dP_dT_pairs_w_per_c']:.2f} W/C")
     if slope:
         print(f"in-load slope {slope['w_per_c']:.2f} W/C over {slope['T_range'][0]:.0f}-{slope['T_range'][1]:.0f} C ({slope['n_bins']} bins); "
-              f"mean power reaches the {cap_w:.0f} W cap at {slope['onset_mean_c']:.1f} C")
+              f"mean power reaches the {cap_w:.0f} W cap at {slope['onset_mean_c']:.1f} C"
+              + ("" if slope["onset_usable"] else f"  <-- NOT USABLE: {slope['onset_beyond_fit_c']:.0f} C beyond the "
+                                                  f"fit range, headroom {slope['headroom_w']:.0f} W"))
 
 
 def main():
@@ -189,6 +237,10 @@ def main():
     ap.add_argument("--baseline_s", type=float, default=90.0)
     ap.add_argument("--conc", type=int, default=1, help="requests per generate() call (closed batch)")
     ap.add_argument("--heater", choices=("stream", "gemm"), default="stream")
+    ap.add_argument("--max_model_len", type=int, default=4096)
+    ap.add_argument("--eager", type=int, default=1, help="1 = enforce_eager (the A100_prov config); 0 = CUDA graphs. "
+                                                         "Eager B200 serving never reaches the 1000 W cap (peak 920 W); "
+                                                         "with graphs it does, so the B200 test needs --eager 0")
     a = ap.parse_args()
     if a.analyze:
         analyze(a.analyze)
