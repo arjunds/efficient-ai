@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Controlled test: does die temperature alone push a knife-edge serving workload into the power cap?
+(ROOFLINE_ENERGY_PLAN.md §7, step 4 follow-up.)
+
+The observational evidence (Qwen2-7B c=1 uncapped at 47-50 C, capped at 59-65 C) is confounded: the cold
+runs are the September ragged_a100 campaign and the hot ones the November A100_prov campaign. Here one
+vLLM engine on one card serves the same workload in windows that start either
+  cold  idle until the die is within 2 C of the job's baseline (>= --cool_min_s)
+  hot   a DRAM stream in this process until the die reaches --t_hot (then it stops)
+in ABBA order (cold, hot, hot, cold, ...), so slow drift cancels. Each window serves --window_s of
+Qwen2-7B-Instruct, concurrency 1 (one request at a time), alpaca prompts from prompts_alpaca.json,
+exactly --output_len tokens (EOS ignored), eager, prefix caching: the A100_prov a100_eager alpaca_c1 config.
+NVML at 10 ms throughout (power, SM clock, temperature, throttle reasons) + HBM temperature.
+Outputs <out>/samples.csv, mem_temp.csv, windows.json; --analyze writes summary.json.
+No clock or power-limit change.
+  python3 microbench/temp_cap_controlled.py --out microbench/tempcap_A100
+"""
+import argparse
+import csv
+import json
+import os
+import random
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+COLS = ("t", "energy_mj", "p_inst_w", "p_avg_w", "sm_mhz", "mem_mhz", "temp_c", "reasons")
+
+
+def run(a):
+    import pynvml
+    import torch
+    import energy_microbench as mb
+    from thermal_leakage import MemTemp
+    from vllm import LLM
+    from engine_compat import make_sampling_params
+
+    os.makedirs(a.out, exist_ok=True)
+    pynvml.nvmlInit()
+    torch.zeros(1, device="cuda")
+    h = mb.Bench._match_handle(None)
+    smp = mb.Sampler(h, 0.01).start()
+    mt = MemTemp(h).start()
+    temp = lambda: pynvml.nvmlDeviceGetTemperature(h, pynvml.NVML_TEMPERATURE_GPU)
+    name = pynvml.nvmlDeviceGetName(h)
+    info = dict(gpu=name.decode() if isinstance(name, bytes) else name, host=os.uname().nodename,
+                power_limit_w=pynvml.nvmlDeviceGetEnforcedPowerLimit(h) / 1e3, model=a.model,
+                started=time.strftime("%Y-%m-%d %H:%M:%S"))
+    try:
+        b = pynvml.nvmlDeviceGetPciInfo(h).busId; info["pci_bus_id"] = b.decode() if isinstance(b, bytes) else b
+        u = pynvml.nvmlDeviceGetUUID(h); info["uuid"] = u.decode() if isinstance(u, bytes) else u
+    except Exception:
+        pass
+    print("[tempcap]", info, flush=True)
+    wins, phases = [], []
+    try:
+        llm = LLM(model=a.model, dtype="float16", enforce_eager=True, enable_prefix_caching=True,
+                  gpu_memory_utilization=a.gpu_mem_util, max_model_len=4096, seed=0)
+        sp = make_sampling_params(a.output_len, force_exact=True)
+        pool = json.load(open(a.prompt_file))
+        rng = random.Random(1234)
+        for _ in range(5):                                   # warm-up (compile, caches)
+            llm.generate([rng.choice(pool)], sp, use_tqdm=False)
+        heater = mb.StreamOp(mb.dram_ws()); heater.tune(0.03)
+
+        def idle(label, min_s, max_s, done):
+            t0 = time.time()
+            while True:
+                time.sleep(1.0)
+                el = time.time() - t0
+                if el >= max_s or (el >= min_s and done()):
+                    break
+            phases.append(dict(phase=label, t0=t0, t1=time.time(), temp1=temp()))
+
+        idle("baseline", a.baseline_s, a.baseline_s, lambda: True)
+        T_base = temp()
+        print(f"[tempcap] baseline {T_base} C", flush=True)
+        order = (["cold", "hot", "hot", "cold"] * ((a.reps + 1) // 2))[:2 * a.reps]
+        for i, cond in enumerate(order):
+            if cond == "cold":
+                idle(f"cool:{i}", a.cool_min_s, a.cool_max_s, lambda: temp() <= T_base + 2)
+            else:
+                t0 = time.time()
+                while temp() < a.t_hot and time.time() - t0 < a.heat_max_s:
+                    heater(); torch.cuda.synchronize()
+                phases.append(dict(phase=f"heat:{i}", t0=t0, t1=time.time(), temp1=temp()))
+            T0 = temp()
+            t0 = time.time(); n_req = n_tok = 0
+            while time.time() - t0 < a.window_s:
+                out = llm.generate([rng.choice(pool)], sp, use_tqdm=False)
+                n_req += 1; n_tok += len(out[0].outputs[0].token_ids)
+            t1 = time.time()
+            wins.append(dict(i=i, cond=cond, t0=t0, t1=t1, T_start=T0, T_end=temp(), requests=n_req, tokens=n_tok))
+            print(f"[tempcap] window {i} {cond:<4} T {T0}->{temp()} C  {n_tok / (t1 - t0):.1f} tok/s", flush=True)
+    finally:
+        smp.stop(); mt.stop()
+        with open(os.path.join(a.out, "samples.csv"), "w", newline="") as fh:
+            w = csv.writer(fh); w.writerow(COLS); w.writerows(smp.rows)
+        with open(os.path.join(a.out, "mem_temp.csv"), "w", newline="") as fh:
+            w = csv.writer(fh); w.writerow(("t", "gpu_temp_c", "mem_temp_c")); w.writerows(mt.rows)
+        json.dump(dict(info=info, windows=wins, phases=phases, args=vars(a)),
+                  open(os.path.join(a.out, "windows.json"), "w"), indent=1)
+
+
+def analyze(d):
+    import numpy as np
+    W = json.load(open(os.path.join(d, "windows.json")))
+    R = list(csv.DictReader(open(os.path.join(d, "samples.csv"))))
+    f = lambda k: np.array([float(r[k]) if r[k] not in ("", "None") else np.nan for r in R])
+    t, pi, pa, clk, T, rs, e = f("t"), f("p_inst_w"), f("p_avg_w"), f("sm_mhz"), f("temp_c"), f("reasons"), f("energy_mj")
+    P = np.where(np.isfinite(pi), pi, pa)
+    capbit = (np.nan_to_num(rs).astype(int) & 0x4) > 0
+    out = []
+    for w in W["windows"]:
+        m = (t >= w["t0"]) & (t <= w["t1"])
+        dur = w["t1"] - w["t0"]
+        em = e[m]; E = (em[-1] - em[0]) / 1e3 if np.isfinite(em).all() and len(em) > 1 else float(np.mean(P[m]) * dur)
+        out.append(dict(w, P_mean=float(np.mean(P[m])), cap_frac=float(np.mean(capbit[m])), clk_median=float(np.median(clk[m])),
+                        clk_mean=float(np.mean(clk[m])), T_median=float(np.median(T[m])), tok_s=w["tokens"] / dur,
+                        j_per_token=E / w["tokens"]))
+    allm = np.zeros(len(t), bool)
+    for w in W["windows"]:
+        allm |= (t >= w["t0"]) & (t <= w["t1"])
+    dose = []
+    for c in np.unique(np.round(T[allm])):
+        m = allm & (np.round(T) == c)
+        if m.sum() >= 200:
+            dose.append(dict(T=float(c), n=int(m.sum()), cap_frac=float(np.mean(capbit[m])), clk=float(np.mean(clk[m])),
+                             P=float(np.mean(P[m]))))
+    by = {}
+    for cond in ("cold", "hot"):
+        S = [x for x in out if x["cond"] == cond]
+        by[cond] = {k: float(np.mean([x[k] for x in S])) for k in ("T_start", "T_median", "cap_frac", "clk_mean", "P_mean",
+                                                                    "tok_s", "j_per_token")}
+    json.dump(dict(info=W["info"], windows=out, by_condition=by, dose=dose), open(os.path.join(d, "summary.json"), "w"), indent=1)
+    print(f"{'win':>3} {'cond':<5}{'T0':>5}{'Tmed':>6}{'cap%':>6}{'clk':>7}{'P':>7}{'tok/s':>7}{'J/tok':>7}")
+    for x in out:
+        print(f"{x['i']:3d} {x['cond']:<5}{x['T_start']:5.0f}{x['T_median']:6.1f}{100 * x['cap_frac']:6.0f}{x['clk_mean']:7.0f}"
+              f"{x['P_mean']:7.1f}{x['tok_s']:7.1f}{x['j_per_token']:7.2f}")
+    for c, v in by.items():
+        print(f"mean {c:<5} T0 {v['T_start']:.1f}  cap {100 * v['cap_frac']:.0f}%  clk {v['clk_mean']:.0f}  P {v['P_mean']:.1f} W  "
+              f"{v['tok_s']:.1f} tok/s  {v['j_per_token']:.3f} J/tok")
+    print("dose-response (serving samples by die temperature):")
+    for x in dose:
+        print(f"  {x['T']:4.0f} C  n={x['n']:5d}  cap {100 * x['cap_frac']:5.1f}%  clk {x['clk']:6.0f}  P {x['P']:6.1f}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="microbench/tempcap")
+    ap.add_argument("--analyze", default=None)
+    ap.add_argument("--model", default="Qwen/Qwen2-7B-Instruct")
+    ap.add_argument("--prompt_file", default="prompts_alpaca.json")
+    ap.add_argument("--output_len", type=int, default=256)
+    ap.add_argument("--window_s", type=float, default=60.0)
+    ap.add_argument("--reps", type=int, default=4, help="windows per condition")
+    ap.add_argument("--t_hot", type=float, default=68.0)
+    ap.add_argument("--heat_max_s", type=float, default=300.0)
+    ap.add_argument("--cool_min_s", type=float, default=60.0)
+    ap.add_argument("--cool_max_s", type=float, default=420.0)
+    ap.add_argument("--gpu_mem_util", type=float, default=0.85)
+    ap.add_argument("--baseline_s", type=float, default=90.0)
+    a = ap.parse_args()
+    if a.analyze:
+        analyze(a.analyze)
+    else:
+        run(a)
+        analyze(a.out)
+
+
+if __name__ == "__main__":
+    main()

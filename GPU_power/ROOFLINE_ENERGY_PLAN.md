@@ -172,6 +172,7 @@ knife-edge (predicted 287–300 W vs 300 W) and temperature sorts them: Qwen2-7B
 47–50 °C and capped at 59–65 °C. Near the cap the demand margin ranks measured time-at-cap better with
 temperature (Spearman 0.34 → 0.47, n = 19); on the A6000 it does not (0.35 → 0.05).
 
+<<<<<<< Updated upstream
 **Next:** ~~B200 run of `power_char.py` (from the B200 session)~~ — done, **§8**; a controlled cold vs
 pre-heated serving run of one knife-edge config on the A100 to test temperature → cap causally;
 refit LIMINAL-E's e_g with random-data tensor energy and check capped J/token.
@@ -252,3 +253,22 @@ give the clock-vs-intensity curve an anchor the A100 never had.
 
 **Next:** panel (c) for the B200; refit LIMINAL-E's e_g with random-data tensor energy and recheck
 capped J/token; the cold vs pre-heated A100 serving run for step 4's causal test.
+=======
+**Step 4, controlled (2026-12-01): temperature causes the cap, but for decode the cost is tiny.**
+`microbench/temp_cap_controlled.py`, `microbench/tempcap_A100/`, `talk_figs/fig_tempcap.png`. The observational
+contrast above is confounded (cold runs: Sept `ragged_a100`; hot runs: Nov `A100_prov`). Here one vLLM engine on
+one A100 80GB PCIe (300 W, UUID GPU-b40a2d07) serves Qwen2-7B-Instruct, concurrency 1, eager, alpaca, 256 output
+tokens, in 60 s windows that start cold (idle to baseline, 50–52 °C) or pre-heated (DRAM stream to 68 °C), ABBA ×2.
+- Cold windows: cap flag set 34–50% of the time (mean 45%), clock 1403 MHz. Hot windows: **100%**, 1385 MHz.
+- Dose-response for this fixed workload: never capped up to 59 °C; 9% at 61 °C, 51% at 64, 97% at 67, 100% from 68.
+- Below the cap power rises **2.1 W/°C** (286 W at 54 °C → 298 W at 60 °C): leakage (0.77 W/°C) plus the per-byte
+  energy's temperature coefficient (§8, §12). On that slope demand reaches 300 W at **60.3 °C**, where the cap engages.
+- **The cost is small for memory-bound decode:** clock −1.3%, tok/s 83.5 → 83.3 (−0.2%), J/token +0.3%. "Capped"
+  here means a 20–25 MHz clock trim, not a slowdown; the regime label overstates the effect for decode.
+- For the model: predicting time at the cap needs the **in-load** temperature slope (static + per-byte), not the idle
+  one; with it, the onset is predicted to within ~1 °C.
+
+**Next:** B200 run of `power_char.py` (from the B200 session); a controlled cold vs pre-heated serving run
+of one knife-edge config on the A100 to test temperature → cap causally; refit LIMINAL-E's e_g with
+random-data tensor energy and check capped J/token.
+>>>>>>> Stashed changes
